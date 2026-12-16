@@ -61,6 +61,19 @@ details.add summary{cursor:pointer;font-weight:600}
 .msg{font-size:.88rem;color:var(--mute);margin-left:10px}
 .top{display:flex;justify-content:flex-end;margin-bottom:12px}
 .top button{font:inherit;font-size:.85rem;background:none;border:1px solid var(--line);color:var(--mute);border-radius:6px;padding:4px 10px;cursor:pointer}
+.top{align-items:center;gap:10px}
+.who{font-size:.85rem;color:var(--mute);margin-right:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:22px;width:min(380px,92vw)}
+dialog::backdrop{background:rgba(10,15,30,.55)}
+dialog h3{margin:0 0 4px;font-size:1.25rem}
+dialog label{display:grid;gap:4px;font-size:.88rem;color:var(--mute);margin-top:12px}
+dialog input{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:9px 10px}
+.err{color:#b3261e;font-size:.88rem;min-height:1.3em;margin:10px 0 0}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .err{color:#ff8a80}}
+:root[data-theme="dark"] .err{color:#ff8a80}
+.dl{display:flex;gap:10px;align-items:center;margin-top:12px;flex-wrap:wrap}
+.lnk{background:none;border:0;color:var(--acc);font:inherit;cursor:pointer;padding:0;text-decoration:underline}
+.btn:disabled{opacity:.6;cursor:wait}
 @media (max-width:760px){
   .layout{grid-template-columns:1fr;gap:18px}
   nav{position:static;display:flex;gap:6px;overflow-x:auto;padding-bottom:6px}
@@ -74,7 +87,7 @@ details.add summary{cursor:pointer;font-weight:600}
 </head>
 <body>
 <div class="wrap">
-  <div class="top"><button id="theme" type="button">Toggle theme</button></div>
+  <div class="top"><span class="who" id="who" hidden></span><button id="auth" type="button" hidden>Sign in</button><button id="theme" type="button">Toggle theme</button></div>
   <header>
     <h1>Devbench</h1>
     <p>Every site you open between first mockup and final deploy, sorted by stage. Search, star the ones you use daily, remove what you don't need, add your own.</p>
@@ -102,6 +115,15 @@ details.add summary{cursor:pointer;font-weight:600}
     </main>
   </div>
 </div>
+
+<dialog id="dlg" aria-labelledby="dt">
+  <h3 id="dt">Sign in</h3>
+  <p class="sub" style="margin:0">Save your customised list to your account so it follows you across devices.</p>
+  <label>Email<input id="em" type="email" autocomplete="email"></label>
+  <label>Password<input id="pw" type="password" autocomplete="current-password"></label>
+  <p class="err" id="err" role="alert"></p>
+  <div class="dl"><button class="btn" id="go" type="button">Sign in</button><button class="lnk" id="swap" type="button">Create an account</button><button class="lnk" id="cx" type="button" style="margin-left:auto;color:var(--mute)">Cancel</button></div>
+</dialog>
 
 <script>
 var CATS=[
@@ -159,7 +181,7 @@ var TOOLS=[
 ];
 var st={q:"",cat:"all",favs:{},custom:[],hid:{}};
 function ld(k,d){try{var v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}}
-function sv(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
+function sv(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}if(user)queueSync()}
 st.favs=ld("devbench:favs",{});st.custom=ld("devbench:custom",[]);st.hid=ld("devbench:hid",{});
 var $=function(i){return document.getElementById(i)};
 function all(){return TOOLS.filter(function(t){return !st.hid[t[3]]}).map(function(t){return{c:t[0],n:t[1],d:t[2],u:t[3],x:0}}).concat(st.custom.map(function(t){return{c:t.c,n:t.n,d:t.d,u:t.u,x:1}}))}
@@ -225,6 +247,90 @@ $("theme").addEventListener("click",function(){
   var r=document.documentElement,dark=r.dataset.theme?r.dataset.theme==="dark":matchMedia("(prefers-color-scheme:dark)").matches;
   r.dataset.theme=dark?"light":"dark";
 });
+
+/* ---------- accounts (optional) ----------
+   Set API to your deployed server's URL to turn on sign-in and cloud sync.
+   Leave it empty and the page works as before, saving to this browser only. */
+var API="";
+var user=null,token=ld("devbench:token",null),syncT=null,mode="in";
+function setWho(t){var w=$("who");w.textContent=t;w.hidden=!t}
+function payload(){return{favs:Object.keys(st.favs),hid:Object.keys(st.hid),custom:st.custom}}
+function cache(){try{localStorage.setItem("devbench:favs",JSON.stringify(st.favs));localStorage.setItem("devbench:hid",JSON.stringify(st.hid));localStorage.setItem("devbench:custom",JSON.stringify(st.custom))}catch(e){}}
+function apply(d){
+  st.favs={};(d.favs||[]).forEach(function(u){st.favs[u]=1});
+  st.hid={};(d.hid||[]).forEach(function(u){st.hid[u]=1});
+  st.custom=d.custom||[];cache();
+}
+function api(path,opt){
+  opt=opt||{};var h={"Content-Type":"application/json"};
+  if(token)h.Authorization="Bearer "+token;
+  return fetch(API+path,{method:opt.method||"GET",headers:h,body:opt.body?JSON.stringify(opt.body):undefined}).then(function(r){
+    return r.json().catch(function(){return{}}).then(function(j){
+      if(!r.ok){var e=new Error(j.error||"Something went wrong.");e.status=r.status;throw e}
+      return j;
+    });
+  });
+}
+function queueSync(){clearTimeout(syncT);setWho(user.email+" · saving…");syncT=setTimeout(pushNow,700)}
+function pushNow(){
+  if(!user)return;
+  api("/api/data",{method:"PUT",body:payload()}).then(function(){if(user)setWho(user.email+" · saved")}).catch(function(e){
+    if(!user)return;
+    if(e.status===401){signOut(true);return}
+    setWho(user.email+" · offline, will retry");syncT=setTimeout(pushNow,8000);
+  });
+}
+function authUI(){var b=$("auth");b.hidden=false;b.textContent=user?"Sign out":"Sign in"}
+function startSession(s,fromSignup){
+  token=s.token||token;try{localStorage.setItem("devbench:token",JSON.stringify(token))}catch(e){}
+  user={email:s.email};authUI();setWho(user.email+" · saved");
+  if(!fromSignup){
+    var d=s.data||{};
+    var empty=!(d.favs&&d.favs.length)&&!(d.hid&&d.hid.length)&&!(d.custom&&d.custom.length);
+    var local=Object.keys(st.favs).length||Object.keys(st.hid).length||st.custom.length;
+    if(empty&&local)queueSync();else apply(d);
+  }
+  render();
+}
+function signOut(expired){
+  clearTimeout(syncT);user=null;token=null;
+  try{["token","favs","hid","custom"].forEach(function(k){localStorage.removeItem("devbench:"+k)})}catch(e){}
+  st.favs={};st.hid={};st.custom=[];st.cat="all";
+  setWho(expired?"Session expired. Please sign in again.":"");authUI();render();
+}
+function dlgMode(){
+  var up=mode==="up";
+  $("dt").textContent=up?"Create account":"Sign in";$("go").textContent=up?"Create account":"Sign in";
+  $("swap").textContent=up?"I have an account":"Create an account";
+  $("pw").autocomplete=up?"new-password":"current-password";
+}
+function openDlg(){mode="in";dlgMode();$("err").textContent="";$("pw").value="";$("dlg").showModal();$("em").focus()}
+function submit(){
+  var em=$("em").value.trim(),pw=$("pw").value,e=$("err");
+  if(!em||!pw){e.textContent="Enter your email and password.";return}
+  if(mode==="up"&&pw.length<8){e.textContent="Use at least 8 characters.";return}
+  $("go").disabled=true;
+  e.textContent=mode==="up"?"Creating your account…":"Signing in… the first request can take up to a minute if the server is asleep.";
+  var up=mode==="up";
+  api(up?"/api/signup":"/api/login",{method:"POST",body:up?{email:em,password:pw,data:payload()}:{email:em,password:pw}})
+    .then(function(s){$("dlg").close();startSession(s,up)})
+    .catch(function(x){e.textContent=x.status?x.message:"Can't reach the server. Try again in a moment."})
+    .then(function(){$("go").disabled=false});
+}
+$("auth").addEventListener("click",function(){if(user)signOut();else openDlg()});
+$("swap").addEventListener("click",function(){mode=mode==="in"?"up":"in";dlgMode();$("err").textContent=""});
+$("cx").addEventListener("click",function(){$("dlg").close()});
+$("go").addEventListener("click",submit);
+["em","pw"].forEach(function(id){$(id).addEventListener("keydown",function(e){if(e.key==="Enter")submit()})});
+if(API){
+  authUI();
+  if(token){
+    setWho("Connecting…");
+    api("/api/me").then(function(s){startSession(s)}).catch(function(e){
+      if(e.status===401)signOut(true);else setWho("Can't reach the server. Working offline.");
+    });
+  }
+}
 render();
 </script>
 </body>
